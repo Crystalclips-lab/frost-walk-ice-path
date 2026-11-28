@@ -1,0 +1,53 @@
+{
+  "name": "Frost Walk - Ice Path Preview",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "IceSlide": {
+        "$path": "src/ReplicatedStorage/IceSlide",
+        "Remotes": {
+          "$className": "Folder",
+          "Stream": {
+            "$className": "RemoteEvent"
+          }
+        }
+      },
+      "VFX": {
+        "$className": "Folder"
+      }
+    },
+    "ServerScriptService": {
+      "IceSlideServer": {
+        "$path": "src/ServerScriptService/IceSlideServer"
+      }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "$path": "src/StarterPlayer/StarterPlayerScripts"
+      }
+    },
+    "SoundService": {
+      "IceSlide": {
+        "$className": "SoundGroup"
+      }
+    },
+    "Workspace": {
+      "TestFloor": {
+        "$className": "Part",
+        "$properties": {
+          "Anchored": true,
+          "Position": [0, -1, 0],
+          "Size": [1024, 2, 1024]
+        }
+      },
+      "SpawnLocation": {
+        "$className": "SpawnLocation",
+        "$properties": {
+          "Anchored": true,
+          "Position": [0, 0.5, 0],
+          "Neutral": true
+        }
+      }
+    }
+  }
+}
