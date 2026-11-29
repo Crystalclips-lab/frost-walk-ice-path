@@ -36,21 +36,23 @@ local RideCam = require(script.Parent.RideCam)
 local MOVE, ICE, KEYS, POSE = Config.Move, Config.Ice, Config.Keys, Config.Pose
 local UP = Vector3.yAxis
 
+type RideState = "idle" | "riding" | "stopping"
+type FinishMode = "stand" | "jump" | "abort"
+
 local Controller = {}
 
 local player = Players.LocalPlayer
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
 rayParams.RespectCanCollide = true
-local ignoreList: { Instance } = {}
 
 -- who we are driving
 local character: Model? = nil
 local humanoid: Humanoid? = nil
 local root: BasePart? = nil
 local rideHeight = 3
-local pose: any = nil
-local fx: any = nil
+local pose: Pose.Pose? = nil
+local fx: SlideFX.SlideFX? = nil
 local attach: Attachment? = nil
 local drive: LinearVelocity? = nil
 local alignOri: AlignOrientation? = nil
@@ -58,9 +60,9 @@ local bodyParts: { BasePart } = {}
 local bodySolid: { boolean } = {}
 
 -- the slide
-local state = "idle" -- idle | riding | stopping
-local ribbon: any = nil
-local ribbons: { any } = {}
+local state: RideState = "idle"
+local ribbon: Ribbon.Ribbon? = nil
+local ribbons: { Ribbon.Ribbon } = {}
 local headPos, headDir, headUp = Vector3.zero, -Vector3.zAxis, UP
 local angVel = Vector3.zero
 local blocked = false
@@ -103,7 +105,7 @@ local function clock(): number
 	return os.clock()
 end
 
-local function updateFilter()
+local function updateFilter(): ()
 	local list: { Instance } = { Ribbon.container(), VFX.world() }
 	if character then
 		table.insert(list, character)
@@ -113,7 +115,6 @@ local function updateFilter()
 			table.insert(list, other.Character)
 		end
 	end
-	ignoreList = list
 	rayParams.FilterDescendantsInstances = list
 	SlideFX.ignore(list)
 	RideCam.ignore(list)
@@ -137,6 +138,9 @@ local function shape(yaw: number, pitch: number): Vector3
 	local flat = Vector3.new(-math.sin(yaw), 0, -math.cos(yaw))
 	local limit = math.rad(MOVE.PitchLimit)
 
+	-- Checking the ground ahead
+	-- Look at the ground in front of the ice to make sure
+	-- it starts moving upward before reaching higher terrain.
 	local ahead = Workspace:Raycast(headPos + flat * MOVE.GroundLookAhead + UP * 8, -UP * 500, rayParams)
 	if ahead then
 		local floorY = ahead.Position.Y + MOVE.GroundClearance
@@ -156,6 +160,9 @@ local function shape(yaw: number, pitch: number): Vector3
 	local wall = Workspace:Spherecast(headPos + UP * 1.6, 1.2, dir * MOVE.WallLookAhead, rayParams)
 	if wall and wall.Normal.Y < 0.55 then
 		local n = wall.Normal
+		-- Moving along a wall
+		-- Remove the movement going directly into the wall
+		-- so the ice can continue moving along its surface.
 		local slid = dir - n * dir:Dot(n)
 		if slid.Magnitude < 0.2 then
 			slid = n:Cross(UP)
@@ -172,7 +179,7 @@ end
 
 --[[ In its Physics state the Humanoid makes every limb solid. A body held on the slide must not
 	also fight the ice it stands on, so nothing of it collides while riding. ]]
-local function ghostBody()
+local function ghostBody(): ()
 	for _, part in bodyParts do
 		if part.CanCollide then
 			part.CanCollide = false
@@ -180,7 +187,7 @@ local function ghostBody()
 	end
 end
 
-local function solidBody()
+local function solidBody(): ()
 	for i, part in bodyParts do
 		if part.Parent then
 			part.CanCollide = bodySolid[i]
@@ -190,7 +197,7 @@ local function solidBody()
 	table.clear(bodySolid)
 end
 
-local function release()
+local function release(): ()
 	solidBody()
 	if drive then
 		drive:Destroy()
@@ -206,7 +213,7 @@ local function release()
 	end
 end
 
-local function queueRings(r: any)
+local function queueRings(r: Ribbon.Ribbon): ()
 	for g = sentRings + 1, r.count do
 		Net.queueRing(r.pos[g], r.tan[g], r.up[g], r.energy[g])
 	end
@@ -217,7 +224,7 @@ end
 -- start / stop
 
 -- mode: "stand" (came to rest on the ice), "jump" (leapt off), "abort" (died, respawned, left)
-local function finish(mode: string)
+local function finish(mode: FinishMode): ()
 	if state == "idle" then
 		return
 	end
@@ -249,7 +256,7 @@ local function finish(mode: string)
 			local v = rideTan * (speed * MOVE.JumpOffForward) + UP * MOVE.JumpOffUp
 			rt.AssemblyLinearVelocity = v
 			hum:ChangeState(Enum.HumanoidStateType.Jumping)
-			task.defer(function()
+			task.defer(function(): ()
 				if rt.Parent then
 					rt.AssemblyLinearVelocity = v
 				end
@@ -276,12 +283,12 @@ local function finish(mode: string)
 	end
 end
 
-local function requestStop()
-	if state ~= "riding" or not ribbon then
+local function requestStop(): ()
+	local r = ribbon
+	if state ~= "riding" or not r then
 		return
 	end
 	local t = clock()
-	local r = ribbon
 	r:freeze(t)
 	state = "stopping"
 	boosting = false
@@ -294,7 +301,7 @@ local function requestStop()
 	end
 end
 
-local function begin()
+local function begin(): ()
 	local char, hum, rt = character, humanoid, root
 	if state ~= "idle" or not char or not hum or not rt or not rt.Parent then
 		return
@@ -401,8 +408,9 @@ local function begin()
 	attach, drive, alignOri = a, lv, ao
 
 	state = "riding"
-	fx = SlideFX.new(char)
-	fx:burst(grounded and "IceStart" or "IceCatch", CFrame.lookAlong(feet, dir, UP))
+	local riderFx = SlideFX.new(char)
+	fx = riderFx
+	riderFx:burst(grounded and "IceStart" or "IceCatch", CFrame.lookAlong(feet, dir, UP))
 
 	view.active = true
 	view.speed, view.lean, view.energy, view.bank = speed, 0, 0, 0
@@ -412,9 +420,7 @@ end
 ---------------------------------------------------------------------------------------------------
 -- every frame while on the ice
 
-local function ride(dt: number, t: number)
-	local r = ribbon
-	local hum, rt = humanoid :: Humanoid, root :: BasePart
+local function ride(r: Ribbon.Ribbon, rt: BasePart, dt: number, t: number): ()
 	ghostBody()
 
 	-- the move keys / left stick: forward and back change the speed, left and right carve
@@ -488,6 +494,9 @@ local function ride(dt: number, t: number)
 
 		-- the tip keeps its lead over the feet
 		local lead = r.headS - sPlayer
+		-- Keeping the ice in front of the player
+		-- Increase the distance between the player and the ice tip
+		-- based on the current speed, while keeping it within limits.
 		local leadTarget = math.clamp(speed * MOVE.LeadTime, MOVE.LeadMin, MOVE.LeadMax)
 		local headSpeed = math.max(speed + (leadTarget - lead) * MOVE.LeadCatchUp, 6)
 
@@ -556,6 +565,9 @@ local function ride(dt: number, t: number)
 	local right = tan:Cross(up)
 	lean = math.clamp(accelSmooth:Dot(right) / POSE.SideForceFull, -1, 1)
 	rideTan, rideUp = tan, up
+	-- Aligning the player with the ice
+	-- Position the character slightly above the ice and
+	-- rotate it according to the direction and tilt of the path.
 	rideCF = CFrame.lookAlong(pos + up * rideHeight, tan, up)
 	local levelRight = tan:Cross(UP)
 	if levelRight.Magnitude > 0.05 then
@@ -564,7 +576,9 @@ local function ride(dt: number, t: number)
 		bankSigned = math.atan2(up:Dot(levelRight), up:Dot(levelUp))
 	end
 	if drive and alignOri then
-		-- the speed that puts the root on its spot by the end of this physics step
+		-- Moving the player to the next position
+		-- Calculate the velocity required to reach the target position.
+		-- The further behind the player is, the more correction is needed.
 		local need = (rideCF.Position - rt.Position) / step
 		if need.Magnitude > 900 then
 			need = need.Unit * 900
@@ -597,7 +611,7 @@ local function ride(dt: number, t: number)
 end
 
 -- after a jump off: the flip in the air, then a planted landing
-local function airborne(dt: number, t: number)
+local function airborne(dt: number, t: number): ()
 	local hum, rt = humanoid, root
 	if not pose or not hum or not rt or not rt.Parent or hum.Health <= 0 then
 		air = "none"
@@ -632,16 +646,16 @@ local function airborne(dt: number, t: number)
 	end
 end
 
-local function update(dt: number)
+local function update(dt: number): ()
 	local t0 = os.clock()
 	local t = clock()
 	dt = math.min(dt, 0.1)
 	if state ~= "idle" then
-		local hum, rt = humanoid, root
-		if not character or not hum or not rt or not rt.Parent or hum.Health <= 0 then
+		local hum, rt, r = humanoid, root, ribbon
+		if not character or not hum or not rt or not rt.Parent or hum.Health <= 0 or not r then
 			finish("abort")
 		else
-			ride(dt, t)
+			ride(r, rt, dt, t)
 		end
 	elseif air ~= "none" then
 		airborne(dt, t)
@@ -683,7 +697,7 @@ local function update(dt: number)
 end
 
 -- after physics: how well the body followed (kept for tuning and checks)
-local function measure()
+local function measure(): ()
 	local rt = root
 	if state ~= "idle" and rt and rt.Parent then
 		stats.posError = math.max(stats.posError * 0.97, (rt.Position - rideCF.Position).Magnitude)
@@ -692,7 +706,7 @@ end
 
 ---------------------------------------------------------------------------------------------------
 
-local function bindCharacter(char: Model)
+local function bindCharacter(char: Model): ()
 	if state ~= "idle" then
 		finish("abort")
 	end
@@ -704,7 +718,7 @@ local function bindCharacter(char: Model)
 	root = char:WaitForChild("HumanoidRootPart", 10) :: BasePart?
 	local hum = humanoid
 	if hum then
-		hum.Died:Connect(function()
+		hum.Died:Connect(function(): ()
 			if character == char then
 				air = "none"
 				if state ~= "idle" then
@@ -715,7 +729,7 @@ local function bindCharacter(char: Model)
 	end
 end
 
-function Controller.toggle()
+function Controller.toggle(): ()
 	if state == "idle" then
 		begin()
 	elseif state == "riding" then
@@ -723,7 +737,7 @@ function Controller.toggle()
 	end
 end
 
-function Controller.setDemo(on: boolean)
+function Controller.setDemo(on: boolean): ()
 	if on then
 		if state == "idle" then
 			demoOn = true
@@ -740,7 +754,7 @@ function Controller.setDemo(on: boolean)
 	end
 end
 
-function Controller.jumpOff()
+function Controller.jumpOff(): ()
 	if state ~= "idle" then
 		local t = clock()
 		if t - lastJump > 0.3 then
@@ -750,11 +764,11 @@ function Controller.jumpOff()
 	end
 end
 
-function Controller.state(): (string, number, number)
+function Controller.state(): (RideState, number, number)
 	return state, speed, sPlayer
 end
 
-function Controller.start()
+function Controller.start(): ()
 	Ribbon.prewarm()
 	SlideFX.init()
 	Replica.init(rayParams)
@@ -763,7 +777,7 @@ function Controller.start()
 		task.spawn(bindCharacter, player.Character)
 	end
 	player.CharacterAdded:Connect(bindCharacter)
-	player.CharacterRemoving:Connect(function(char)
+	player.CharacterRemoving:Connect(function(char: Model): ()
 		if character == char then
 			if state ~= "idle" then
 				finish("abort")
@@ -774,7 +788,7 @@ function Controller.start()
 		end
 	end)
 
-	UserInputService.InputBegan:Connect(function(input, processed)
+	UserInputService.InputBegan:Connect(function(input: InputObject, processed: boolean): ()
 		if processed then
 			return
 		end
@@ -799,13 +813,13 @@ function Controller.start()
 			end
 		end
 	end)
-	UserInputService.InputEnded:Connect(function(input)
+	UserInputService.InputEnded:Connect(function(input: InputObject): ()
 		local key = input.KeyCode
 		if key == KEYS.Boost or key == KEYS.PadBoost then
 			boostHeld = false
 		end
 	end)
-	UserInputService.JumpRequest:Connect(function()
+	UserInputService.JumpRequest:Connect(function(): ()
 		Controller.jumpOff()
 	end)
 
